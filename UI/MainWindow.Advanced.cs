@@ -34,13 +34,13 @@ public sealed partial class MainWindow
         return panel;
     }
 
-    TermRow AppToggle(string label, Func<bool> get, Action<bool> set) =>
+    TermRow AppToggle(string label, Func<bool> get, Action<bool> set, string help = "app") =>
         Row(label, () => get() ? "ON" : "OFF", _ =>
         {
             set(!get());
             _settings.Save();
             foreach (var refresh in _refreshers) refresh();
-        }, help: "app", requiresMouse: false);
+        }, help: help, requiresMouse: false);
 
     FrameworkElement BuildAppSettings()
     {
@@ -50,7 +50,7 @@ public sealed partial class MainWindow
         {
             try { Autostart.Set(on); }
             catch (Exception ex) { ShowStatus("COULD NOT CHANGE AUTOSTART — " + ex.Message, true); }
-        }));
+        }, help: "autostart"));
         panel.Children.Add(Row("Close button", () => _settings.CloseToTray ? "TO TRAY" : "EXIT", _ =>
         {
             _settings.CloseToTray = !_settings.CloseToTray;
@@ -115,12 +115,12 @@ public sealed partial class MainWindow
             : v.Release is { } r ? $"V{r.Version}" + (r.Date is { } date ? $" ({date})" : "") : "UNKNOWN"));
         panel.Children.Add(InfoRow("Mouse firmware", () => S.Versions?.Mouse.ToString() ?? "--"));
         panel.Children.Add(InfoRow("Receiver firmware", () => S.Versions?.Receiver.ToString() ?? "--"));
-        panel.Children.Add(InfoRow("Receiver NXP firmware", () => S.Versions?.ReceiverNxp.ToString() ?? "--"));
+        panel.Children.Add(InfoRow("Receiver NXP firmware", () => S.Versions?.ReceiverNxp.ToString() ?? S.ReceiverRevision?.ToString() ?? "--"));
         panel.Children.Add(InfoRow("Receiver ID", () => S.ReceiverChipId ?? "--"));
         panel.Children.Add(InfoRow("DPI dial", () => S.DpiRank is null ? "--" : $"{Presets.Dpi(S, _settings)} · {Presets.Position(S.DpiRank)}"));
         panel.Children.Add(InfoRow("HZ dial", () => S.PollRank is null ? "--" : $"{Presets.Poll(S, _settings)} · {Presets.Position(S.PollRank)}"));
         panel.Children.Add(InfoRow("Mouse link", () => S.MouseLinked switch { true => "CONNECTED", false => "OFF / ASLEEP", null => "--" }));
-        panel.Children.Add(InfoRow("Mouse battery", () => BatteryLook.Percent(S.MouseBattery) + (S.MouseLinked == false ? " (LAST KNOWN)" : "")));
+        panel.Children.Add(InfoRow("Mouse battery", () => S.MouseLinked == false ? "OFF" : BatteryLook.Percent(S.MouseBattery)));
         panel.Children.Add(InfoRow("Dock battery", () => S.BatteryUpdated is not null && S.DockBattery is null ? "NO BATTERY" : BatteryLook.Percent(S.DockBattery)));
         panel.Children.Add(InfoRow("DPI presets", () => S.DpiPresets is { } t ? string.Join(" ", t.Take(7)) : "--", valueCh: 38));
         panel.Children.Add(InfoRow("Deep sleep after", () => S.Get(SettingId.DeepSleepMinutes) is int m ? $"{m} MIN" : "--"));

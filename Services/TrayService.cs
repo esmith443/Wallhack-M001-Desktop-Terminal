@@ -104,7 +104,7 @@ public sealed class TrayService : IDisposable
         _poll.Text = $"HZ     {poll}";
         _dpi.Visible = _poll.Visible = s.ReceiverConnected;
         bool hasBattery = s.ReceiverConnected && s.BatteryUpdated is not null;
-        string battery = $"MOUSE {Level(s.MouseBattery)}{(s.MouseLinked == false ? " OFF" : "")} · DOCK {(s.DockBattery is null ? "NONE" : Level(s.DockBattery))}";
+        string battery = $"MOUSE {(s.MouseLinked == false ? "OFF" : Level(s.MouseBattery))} · DOCK {(s.DockBattery is null ? "NONE" : Level(s.DockBattery))}";
         _battery.Text = $"BAT    {battery}";
         _battery.Visible = hasBattery;
         _notifications.Checked = _settings.WindowsNotifications;

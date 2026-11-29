@@ -26,9 +26,16 @@ public sealed partial class MainWindow
     TermButton? _recordButton;
     TextBlock? _padText;
 
+    bool ShowWheelSlots => S.Versions is not null && S.Caps.ScrollWheelMapping;
+
     FrameworkElement BuildMapping()
     {
-        _structureKey = () => $"{_mappingView}|{_mappingSlot}";
+        _structureKey = () => $"{_mappingView}|{_mappingSlot}|{ShowWheelSlots}|{S.Caps}";
+        if (!S.Caps.ButtonMapping)
+        {
+            LeaveSubViews();
+            return NeedsFirmware("BUTTON MAPPING");
+        }
         return _mappingView switch
         {
             MappingView.Picker => BuildPicker(),
@@ -37,26 +44,39 @@ public sealed partial class MainWindow
         };
     }
 
+    TermRow SlotRow(int slot, string help)
+    {
+        var row = Row(Bindings.SlotNames[slot],
+            () => S.Buttons is { } b && slot < b.Length ? Bindings.Describe(b[slot]) : "----",
+            activate: () => OpenSubView(MappingView.Picker, slot), help: help, valueCh: 28);
+        row.Tag = $"slot:{slot}";
+        return row;
+    }
+
     FrameworkElement BuildMappingList()
     {
         var panel = new StackPanel();
         panel.Children.Add(Heading("Buttons"));
-        for (int i = 0; i < M001.ButtonSlots; i++)
+        for (int i = 0; i < M001.ButtonSlots; i++) panel.Children.Add(SlotRow(i, "buttons"));
+        if (ShowWheelSlots)
         {
-            int slot = i;
-            panel.Children.Add(Row(Bindings.SlotNames[slot],
-                () => S.Buttons is { } b && slot < b.Length ? Bindings.Describe(b[slot]) : "----",
-                activate: () => OpenSubView(MappingView.Picker, slot), help: "buttons", valueCh: 28));
+            panel.Children.Add(Term.Blank());
+            panel.Children.Add(Heading("Scroll wheel"));
+            panel.Children.Add(SlotRow(Bindings.WheelUpSlot, "wheel"));
+            panel.Children.Add(SlotRow(Bindings.WheelDownSlot, "wheel"));
         }
+        if (!S.Caps.Macros) return panel;
         panel.Children.Add(Term.Blank());
         panel.Children.Add(Heading("Macros"));
         for (int i = 0; i < Macros.Slots; i++)
         {
             int slot = i;
-            panel.Children.Add(Row($"Macro {slot + 1}",
+            var row = Row($"Macro {slot + 1}",
                 () => _macroDirty && _macroDraftSlot == slot ? $"{_macroDraft.Count} steps · unsaved"
                     : S.Macros is null ? "----" : S.Macros[slot] is { Count: > 0 } m ? $"{m.Count} steps" : "empty",
-                activate: () => OpenMacroEditor(slot), help: "macros", valueCh: 28));
+                activate: () => OpenMacroEditor(slot), help: "macros", valueCh: 28);
+            row.Tag = $"macro:{slot}";
+            panel.Children.Add(row);
         }
         return panel;
     }
@@ -91,12 +111,14 @@ public sealed partial class MainWindow
             return true;
         }
         if (_tab != "mapping" || _mappingView == MappingView.List) return false;
-        int slot = _mappingSlot;
-        var view = _mappingView;
+        string target = (_mappingView == MappingView.MacroEditor ? "macro:" : "slot:") + _mappingSlot;
         LeaveSubViews();
         RebuildTab(keepFocus: false);
-        Dispatcher.BeginInvoke(() => FocusAt(2 + (view == MappingView.MacroEditor ? M001.ButtonSlots + slot : slot)),
-            DispatcherPriority.Loaded);
+        Dispatcher.BeginInvoke(() =>
+        {
+            int index = Navigables().FindIndex(e => Equals(e.Tag, target));
+            if (index >= 0) FocusAt(index);
+        }, DispatcherPriority.Loaded);
         return true;
     }
 
@@ -111,7 +133,8 @@ public sealed partial class MainWindow
     FrameworkElement BuildPicker()
     {
         int slot = _mappingSlot;
-        var catalog = Bindings.Catalog(slot);
+        var factory = S.DefaultButtons is { } d && slot < d.Length && d[slot] != Bindings.Disabled ? d[slot] : (KeyTriplet?)null;
+        var catalog = Bindings.Catalog(slot, S.Caps, factory);
         var panel = new StackPanel();
         var header = Term.Text("");
         _refreshers.Add(() =>
@@ -174,12 +197,15 @@ public sealed partial class MainWindow
             ShowStatus("MOUSE NOT RESPONDING — MOVE IT TO WAKE IT", true);
             return;
         }
-        if (category.Category == "KEYBOARD")
+        if (category.Category == Bindings.KeyboardCategory)
         {
             StartKeyCapture(slot);
             return;
         }
-        if (await _device.WriteButtonAsync(slot, category.Choices[index].Value)) CloseSubView();
+        var choice = category.Choices[index];
+        if (choice.Confirm && !await ConfirmAsync($"Turn off {Bindings.SlotNames[slot]}",
+                "That wheel direction will do nothing until you assign something else to it.", "Turn off")) return;
+        if (await _device.WriteButtonAsync(slot, choice.Value)) CloseSubView();
     }
 
     void StartKeyCapture(int slot)

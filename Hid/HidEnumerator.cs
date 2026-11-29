@@ -11,7 +11,8 @@ public sealed record HidInterfaceInfo(
     int InputReportLength,
     int OutputReportLength,
     int FeatureReportLength,
-    string? ProductName);
+    string? ProductName,
+    ushort Revision);
 
 public static unsafe class HidEnumerator
 {
@@ -89,6 +90,6 @@ public static unsafe class HidEnumerator
 
         return new HidInterfaceInfo(path, attributes.VendorID, attributes.ProductID, caps.UsagePage, caps.Usage,
             caps.InputReportByteLength, caps.OutputReportByteLength, caps.FeatureReportByteLength,
-            string.IsNullOrEmpty(product) ? null : product);
+            string.IsNullOrEmpty(product) ? null : product, attributes.VersionNumber);
     }
 }

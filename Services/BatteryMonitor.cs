@@ -3,7 +3,7 @@ using System.IO;
 
 namespace WallhackTerminal.Services;
 
-public enum BatteryTrend { Unknown, Charging, Discharging, Full, Steady, Settling }
+public enum BatteryTrend { Unknown, Charging, Discharging, Full, Steady }
 
 public sealed record BatteryStats(
     int Percent,
@@ -20,11 +20,13 @@ public sealed class BatteryMonitor
 
     static readonly TimeSpan Keep = TimeSpan.FromDays(7);
     static readonly TimeSpan Heartbeat = TimeSpan.FromMinutes(10);
-    static readonly TimeSpan Settle = TimeSpan.FromMinutes(10);
+    static readonly TimeSpan TrendWindow = TimeSpan.FromHours(6);
+    const double MinChange = 2;
     readonly List<Sample> _samples = [];
     int _appendsSincePrune;
 
-    static string FilePath => Path.Combine(AppSettings.Directory, "battery.csv");
+    static string FilePath => Path.Combine(AppSettings.Directory, "battery-history.csv");
+    static string OldFilePath => Path.Combine(AppSettings.Directory, "battery.csv");
 
     public BatteryMonitor()
     {
@@ -35,6 +37,7 @@ public sealed class BatteryMonitor
     {
         try
         {
+            if (File.Exists(OldFilePath)) File.Delete(OldFilePath);
             if (!File.Exists(FilePath)) return;
             var cutoff = DateTime.Now - Keep;
             foreach (var line in File.ReadAllLines(FilePath))
@@ -103,47 +106,56 @@ public sealed class BatteryMonitor
         var day = known.Where(p => now - p.Time <= TimeSpan.FromHours(24)).Select(p => p.Level).DefaultIfEmpty(current).ToList();
         DateTime? full = lastFull == default ? null : lastFull;
 
-        int gap = all.FindLastIndex(p => p.Level is null);
-        var inserted = gap >= 0 ? all[gap + 1].Time : (DateTime?)null;
-        if (inserted is DateTime at && now - at < Settle)
-            return new BatteryStats(current, BatteryTrend.Settling, null, null, full, day.Min(), day.Max());
+        int start = SegmentStart(all);
+        var since = all[start].Time;
 
-        var points = all.Skip(gap + 1)
-            .Where(p => inserted is not DateTime at2 || p.Time - at2 >= Settle)
+        var window = all.Skip(start)
+            .Where(p => now - p.Time <= TrendWindow)
             .Select(p => (p.Time, Level: p.Level!.Value))
             .ToList();
-        if (points.Count == 0) points.Add((all[^1].Time, current));
-
-        int changeIndex = points.FindLastIndex(p => p.Level != current);
-        int direction = changeIndex < 0 ? 0 : Math.Sign(current - points[changeIndex].Level);
-        DateTime? changedAt = changeIndex < 0 ? null : points[changeIndex + 1].Time;
+        var (slope, span) = Fit(window);
+        bool moving = span >= 0.25 && Math.Abs(slope * span) >= MinChange;
 
         var trend = current >= 100 ? BatteryTrend.Full
-            : direction > 0 && now - changedAt < TimeSpan.FromMinutes(90) ? BatteryTrend.Charging
-            : direction < 0 && now - changedAt < TimeSpan.FromHours(6) ? BatteryTrend.Discharging
-            : now - points[0].Time > TimeSpan.FromMinutes(30) ? BatteryTrend.Steady
+            : moving && slope < 0 ? BatteryTrend.Discharging
+            : moving && !mouse ? BatteryTrend.Charging
+            : now - since > TimeSpan.FromMinutes(30) ? BatteryTrend.Steady
             : BatteryTrend.Unknown;
 
         double? rate = null;
         TimeSpan? estimate = null;
         if (trend is BatteryTrend.Charging or BatteryTrend.Discharging)
         {
-            int start = points.Count - 1;
-            while (start > 0 && Math.Sign(points[start].Level - points[start - 1].Level) is var step && (step == direction || step == 0)
-                   && now - points[start - 1].Time < TimeSpan.FromHours(24))
-                start--;
-            while (start < points.Count - 1 && points[start + 1].Level == points[start].Level) start++;
-
-            int delta = Math.Abs(current - points[start].Level);
-            double hours = (points[^1].Time - points[start].Time).TotalHours;
-            if (delta >= 2 && hours >= 0.25)
-            {
-                rate = delta / hours;
-                double remaining = trend == BatteryTrend.Discharging ? current : 100 - current;
-                estimate = TimeSpan.FromHours(remaining / rate.Value);
-            }
+            rate = Math.Abs(slope);
+            double remaining = trend == BatteryTrend.Discharging ? current : 100 - current;
+            estimate = TimeSpan.FromHours(remaining / rate.Value);
         }
 
         return new BatteryStats(current, trend, rate, estimate, full, day.Min(), day.Max());
+    }
+
+    static int SegmentStart(List<(DateTime Time, int? Level)> all)
+    {
+        for (int i = all.Count - 1; i > 0; i--)
+            if (all[i - 1].Level is null) return i;
+        return 0;
+    }
+
+    static (double Slope, double SpanHours) Fit(List<(DateTime Time, int Level)> points)
+    {
+        if (points.Count < 2) return (0, 0);
+        var origin = points[0].Time;
+        double n = points.Count, sx = 0, sy = 0, sxx = 0, sxy = 0;
+        foreach (var (time, level) in points)
+        {
+            double x = (time - origin).TotalHours;
+            sx += x;
+            sy += level;
+            sxx += x * x;
+            sxy += x * level;
+        }
+        double denominator = n * sxx - sx * sx;
+        double span = (points[^1].Time - origin).TotalHours;
+        return denominator <= 0 ? (0, span) : ((n * sxy - sx * sy) / denominator, span);
     }
 }

@@ -23,7 +23,6 @@ public static class BatteryLook
         BatteryTrend.Charging => "CHARGING ↑",
         BatteryTrend.Discharging => "DISCHARGING ↓",
         BatteryTrend.Steady => "STEADY",
-        BatteryTrend.Settling => "SETTLING AFTER INSERT",
         _ => "COLLECTING DATA",
     };
 

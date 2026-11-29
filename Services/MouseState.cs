@@ -18,6 +18,7 @@ public sealed class MouseState
     public FirmwareVersions? Versions { get; set; }
     public string? MouseChipId { get; set; }
     public string? ReceiverChipId { get; set; }
+    public int? ReceiverRevision { get; set; }
     public KeyTriplet[]? Buttons { get; set; }
     public KeyTriplet[]? DefaultButtons { get; set; }
     public List<MacroStep>?[]? Macros { get; set; }
@@ -36,6 +37,7 @@ public sealed class MouseState
     public bool IsDpiCustom => DpiRank == M001.CustomRank;
     public bool IsPollRateCustom => PollRank == M001.CustomRank;
     public bool CanConfigure => ReceiverConnected && MouseResponding == true;
+    public Capabilities Caps => Capabilities.For(Versions);
 
     public Curve CurveFor(int mode) => Curves[mode] ?? Protocol.Curves.Defaults[mode];
 
@@ -49,6 +51,7 @@ public sealed class MouseState
         _settings.Clear();
         Versions = null;
         MouseChipId = ReceiverChipId = null;
+        ReceiverRevision = null;
         Buttons = DefaultButtons = null;
         Macros = null;
         Array.Clear(Curves);

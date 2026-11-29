@@ -84,6 +84,9 @@ public static class Autostart
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     const string ValueName = "WallhackTerminal";
 
+    static string LocalCopy { get; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "WH_TERMINAL", "WallhackTerminal.exe");
+
     public static bool IsEnabled
     {
         get
@@ -96,8 +99,68 @@ public static class Autostart
     public static void Set(bool enabled)
     {
         using var key = Registry.CurrentUser.CreateSubKey(RunKey);
-        if (enabled) key.SetValue(ValueName, $"\"{Environment.ProcessPath}\" --tray");
-        else key.DeleteValue(ValueName, throwOnMissingValue: false);
+        if (enabled)
+        {
+            key.SetValue(ValueName, $"\"{StartupTarget()}\" --tray");
+            return;
+        }
+        key.DeleteValue(ValueName, throwOnMissingValue: false);
+        RemoveLocalCopy();
+    }
+
+    public static void Refresh()
+    {
+        try
+        {
+            if (IsEnabled) Set(true);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("autostart refresh failed", ex);
+        }
+    }
+
+    static string StartupTarget()
+    {
+        string current = Environment.ProcessPath ?? throw new InvalidOperationException("unknown app location");
+        if (IsLocalDrive(current)) return current;
+        var source = new FileInfo(current);
+        var target = new FileInfo(LocalCopy);
+        if (!target.Exists || target.Length != source.Length || target.LastWriteTimeUtc != source.LastWriteTimeUtc)
+        {
+            System.IO.Directory.CreateDirectory(target.DirectoryName!);
+            source.CopyTo(target.FullName, overwrite: true);
+            Log.Info($"autostart copy updated: {target.FullName}");
+        }
+        return target.FullName;
+    }
+
+    static bool IsLocalDrive(string path)
+    {
+        if (path.StartsWith(@"\\", StringComparison.Ordinal)) return false;
+        try
+        {
+            return new DriveInfo(Path.GetPathRoot(path)!).DriveType == DriveType.Fixed;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    static void RemoveLocalCopy()
+    {
+        if (string.Equals(Environment.ProcessPath, LocalCopy, StringComparison.OrdinalIgnoreCase)) return;
+        try
+        {
+            if (File.Exists(LocalCopy)) File.Delete(LocalCopy);
+            string folder = Path.GetDirectoryName(LocalCopy)!;
+            if (System.IO.Directory.Exists(folder) && !System.IO.Directory.EnumerateFileSystemEntries(folder).Any()) System.IO.Directory.Delete(folder);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("autostart copy cleanup failed", ex);
+        }
     }
 }
 

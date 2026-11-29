@@ -44,7 +44,7 @@ public sealed class NotificationService
     OsdWindow? _osd;
     bool _dpiPending, _pollPending;
     bool _hadConnection;
-    int _mouseAlerted = 100, _dockAlerted = 100;
+    int _mouseAlerted = 100;
     static readonly int[] LowBatteryLevels = [20, 10, 5];
 
     public TrayService? Tray { get; set; }
@@ -69,14 +69,13 @@ public sealed class NotificationService
     {
         if (!_settings.NotifyConnection) return;
         Show(inserted ? "DOCK BATTERY INSERTED" : "DOCK BATTERY REMOVED",
-            inserted ? "The level reading settles over the next few minutes." : "The dock's battery slot is empty.",
+            inserted ? "The receiver reports a battery in the dock." : "The receiver reports the dock as empty.",
             [("DOCK BATTERY", inserted ? "INSERTED" : "REMOVED")]);
     }
 
     void OnBatteryUpdated()
     {
-        CheckLow("MOUSE", _device.State.MouseBattery, ref _mouseAlerted);
-        CheckLow("DOCK", _device.State.DockBattery, ref _dockAlerted);
+        if (_device.State.MouseLinked == true) CheckLow("MOUSE", _device.State.MouseBattery, ref _mouseAlerted);
     }
 
     void CheckLow(string name, int? level, ref int alerted)

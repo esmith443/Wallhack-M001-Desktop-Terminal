@@ -96,7 +96,7 @@ public sealed partial class MainWindow
         var site = new TermButton("Open wallhack.com", OpenFirmwareUpdate, framed: true)
         {
             HelpTitle = "Firmware update",
-            HelpText = "Firmware is only installed with Wallhack's official web terminal. This releases the receiver and opens the site; press + next to the device name when you are done.",
+            HelpText = "Firmware is only installed the official way: Wallhack's web terminal links to their firmware updater. This releases the receiver and opens the site; press + next to the device name when you are done.",
         };
         _refreshers.Add(() => site.Label = _updates.FirmwareStatus == FirmwareStatus.Available ? "Update on wallhack.com" : "Open wallhack.com");
         panel.Children.Add(ButtonRow(new TermButton("Check now", () => _ = firmware.CheckAsync(), framed: true), site));
@@ -168,7 +168,7 @@ public sealed partial class MainWindow
     async void OpenFirmwareUpdate()
     {
         if (!await ConfirmAsync("Wallhack web terminal",
-                "This releases the receiver and opens Wallhack's official web terminal in your browser. When you are done there, press + next to the device name to reconnect.",
+                "This releases the receiver and opens Wallhack's official web terminal, which links to their firmware updater. When the update is done, press + next to the device name to reconnect.",
                 "Open site")) return;
         if (!_device.Paused) _device.Disconnect();
         UpdateHeader();

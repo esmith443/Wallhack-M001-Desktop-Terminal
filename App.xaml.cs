@@ -72,6 +72,7 @@ public partial class App : Application
         UpdateService.CleanUpPreviousVersion();
         Term.Initialize();
         _settings = AppSettings.Load();
+        Task.Run(Autostart.Refresh);
         _device = new DeviceService(Dispatcher);
         _notifications = new NotificationService(_settings, _device);
         _updates = new UpdateCoordinator(_settings, _device, _notifications);

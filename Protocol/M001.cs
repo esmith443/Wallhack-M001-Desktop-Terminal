@@ -205,9 +205,9 @@ public static class M001
     public static BatteryReading? ParseBattery(byte[] r)
     {
         if (r.Length < 9) return null;
-        int? mouse = r[7] is > 0 and <= 100 ? r[7] : null;
-        int? dock = r[8] is > 0 and <= 100 ? r[8] : null;
-        return new BatteryReading(mouse, dock);
+        int? mouse = r[7] == 0 ? null : Math.Min((int)r[7], 100);
+        int? dock = r[8] == 0 ? null : Math.Min((int)r[8], 100);
+        return new BatteryReading(mouse, dock, Convert.ToHexString(r, 7, Math.Min(6, r.Length - 7)));
     }
 
     public static string? ParseChipId(byte[] r)
@@ -224,6 +224,10 @@ public static class M001
 
     public static readonly FirmwareRelease[] Releases =
     [
+        new("1.21.0", "2026-11-06", 66, 41, 64),
+        new("1.20.0", "2026-10-16", 66, 41, 56),
+        new("1.19.0", "2026-09-29", 65, 41, 55),
+        new("1.18.0", "2026-09-17", 64, 41, 55),
         new("1.17.0", "2026-09-16", 57, 41, 55),
         new("1.16.0", "2026-09-04", 57, 40, 53),
         new("1.15.0", "2026-08-28", 55, 39, 52),
@@ -265,7 +269,7 @@ public enum SettingId
     AngleSnap,
 }
 
-public sealed record BatteryReading(int? Mouse, int? Dock);
+public sealed record BatteryReading(int? Mouse, int? Dock, string Raw);
 
 public sealed record FirmwareVersions(int Mouse, int Receiver, int ReceiverNxp)
 {

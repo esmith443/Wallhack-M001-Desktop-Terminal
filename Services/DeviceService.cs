@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Windows.Threading;
 using WallhackTerminal.Protocol;
 
@@ -14,8 +13,12 @@ public sealed class DeviceService : IDisposable
     int _scanning;
     bool _hydrating;
     DateTime _lastProbe = DateTime.MinValue;
-    DateTime _lastBatteryPoll = DateTime.MinValue;
-    bool _batteryReading, _linkChecking;
+    bool _batteryReading, _linkChecking, _confirmBattery, _hasRawBattery;
+    int? _rawMouse, _rawDock;
+    int _pollSlot, _pollMisses;
+    DateTime _dockNoticesFrom;
+    static readonly TimeSpan PollSlot = TimeSpan.FromSeconds(3), NoticeQuiet = TimeSpan.FromSeconds(10);
+    const int MissesBeforeBackoff = 3, BackoffSlots = 10;
     readonly Dictionary<SettingId, int> _confirmed = new();
     readonly Dictionary<SettingId, CancellationTokenSource> _pendingWrites = new();
 
@@ -41,7 +44,7 @@ public sealed class DeviceService : IDisposable
         _scanTimer = new Timer(_ => Scan(), null, Timeout.Infinite, Timeout.Infinite);
     }
 
-    public void Start() => _scanTimer.Change(0, 2000);
+    public void Start() => _scanTimer.Change(TimeSpan.Zero, PollSlot);
 
     void Post(Action action) => _ui.BeginInvoke(action);
 
@@ -104,7 +107,11 @@ public sealed class DeviceService : IDisposable
             return;
         }
         _client = client;
-        client.RanksReported += (_, _) => Post(() => _ = VerifyRanksAsync(client));
+        client.RanksReported += (dpi, poll) => Post(() =>
+        {
+            if (State.MouseLinked != true || (dpi == State.DpiRank && poll == State.PollRank)) return;
+            _ = VerifyRanksAsync(client);
+        });
         client.MotionSpeedReported += speed => Post(() => MotionSpeed?.Invoke(speed));
         client.Disconnected += ex => Post(() => Detach(client, ex));
         client.ReportReceived += (id, data) =>
@@ -117,10 +124,12 @@ public sealed class DeviceService : IDisposable
         };
 
         State.Reset();
+        ResetBattery();
         State.ReceiverConnected = true;
         State.ReceiverStatus = "CONNECTED";
+        State.ReceiverRevision = client.OpenInterfaces.Select(i => (int)i.Revision).FirstOrDefault(r => r > 0) is int rev and > 0 ? rev : null;
         Log.Info("attached: " + string.Join(" | ", client.OpenInterfaces.Select(i =>
-            $"{i.UsagePage:X4}/{i.Usage:X2} in{i.InputReportLength} out{i.OutputReportLength}")));
+            $"{i.UsagePage:X4}/{i.Usage:X2} in{i.InputReportLength} out{i.OutputReportLength}")) + $" | usb rev {State.ReceiverRevision}");
         Changed();
         ConnectionChanged?.Invoke(true);
         _ = HydrateAsync(client);
@@ -141,7 +150,9 @@ public sealed class DeviceService : IDisposable
         foreach (var pending in _pendingWrites.Values) pending.Cancel();
         _pendingWrites.Clear();
         _confirmed.Clear();
+        Battery.Record(null, null);
         State.Reset();
+        ResetBattery();
         State.ReceiverStatus = _paused ? "DISCONNECTED" : "RECEIVER REMOVED";
         if (ex is not null) Log.Info("detached: " + ex.Message);
         Changed();
@@ -164,47 +175,44 @@ public sealed class DeviceService : IDisposable
         ThreadPool.QueueUserWorkItem(_ => Scan());
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    struct LASTINPUTINFO
-    {
-        public int cbSize;
-        public uint dwTime;
-    }
-
-    [DllImport("user32.dll")]
-    static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
-
-    static TimeSpan IdleTime()
-    {
-        var info = new LASTINPUTINFO { cbSize = Marshal.SizeOf<LASTINPUTINFO>() };
-        return GetLastInputInfo(ref info) ? TimeSpan.FromMilliseconds(unchecked((uint)Environment.TickCount - info.dwTime)) : TimeSpan.Zero;
-    }
-
     void MaybeProbe()
     {
-        if (_client is not { } client || State.Hydrated || _hydrating) return;
-        var sinceProbe = DateTime.UtcNow - _lastProbe;
-        bool userActive = IdleTime() < TimeSpan.FromSeconds(3);
-        if ((userActive && sinceProbe > TimeSpan.FromSeconds(6)) || (WindowVisible && sinceProbe > TimeSpan.FromSeconds(20)))
-            _ = HydrateAsync(client);
+        if (_client is not { } client || State.Hydrated || _hydrating || State.MouseLinked != true) return;
+        if (DateTime.UtcNow - _lastProbe > TimeSpan.FromSeconds(20)) _ = HydrateAsync(client);
     }
 
     public Task RefreshAsync() => _client is { } client ? HydrateAsync(client, force: true) : Task.CompletedTask;
 
-    public Task RefreshBatteryAsync() => _client is { } client ? ReadBatteryAsync(client) : Task.CompletedTask;
+    public Task RefreshBatteryAsync()
+    {
+        _confirmBattery = true;
+        return Task.CompletedTask;
+    }
 
     void MaybePollStatus()
     {
-        if (_client is not { } client || _hydrating || !State.ReceiverConnected) return;
-        var interval = WindowVisible ? TimeSpan.FromSeconds(3) : TimeSpan.FromSeconds(5);
-        if (DateTime.UtcNow - _lastBatteryPoll >= interval) _ = PollStatusAsync(client);
+        if (_client is not { } client || _hydrating || !State.ReceiverConnected || _batteryReading || _linkChecking) return;
+        _pollSlot++;
+        if (_pollMisses >= MissesBeforeBackoff && _pollSlot % BackoffSlots != 0) return;
+        if (_confirmBattery || _pollSlot % 2 == 0)
+        {
+            _confirmBattery = false;
+            _ = ReadBatteryAsync(client);
+        }
+        else _ = CheckLinkAsync(client);
     }
 
-    async Task PollStatusAsync(MouseClient client)
+    void PollAnswered() => _pollMisses = 0;
+
+    void PollMissed()
     {
-        _lastBatteryPoll = DateTime.UtcNow;
-        await CheckLinkAsync(client);
-        await ReadBatteryAsync(client);
+        if (++_pollMisses != MissesBeforeBackoff) return;
+        Log.Info("receiver not answering, polling every 30 s");
+        State.MouseLinked = null;
+        State.MouseBattery = State.DockBattery = null;
+        State.BatteryUpdated = null;
+        _hasRawBattery = false;
+        Changed();
     }
 
     async Task CheckLinkAsync(MouseClient client)
@@ -214,13 +222,22 @@ public sealed class DeviceService : IDisposable
         try
         {
             bool? linked = await client.CheckConnectionAsync();
-            if (_client != client || linked is not bool now || State.MouseLinked == now) return;
+            if (_client != client) return;
+            PollAnswered();
+            if (linked is not bool now || State.MouseLinked == now) return;
+            bool cameBack = now && State.MouseLinked == false;
+            _dockNoticesFrom = DateTime.UtcNow + NoticeQuiet;
             if (State.MouseLinked is not null) Log.Info(now ? "mouse link up" : "mouse link down");
             State.MouseLinked = now;
             if (!now) State.MouseResponding = false;
             else if (State.Hydrated) State.MouseResponding = true;
             Changed();
             if (now && !State.Hydrated) _ = HydrateAsync(client);
+            else if (cameBack) _ = ResyncAsync(client);
+        }
+        catch (MouseTimeoutException) when (_client == client)
+        {
+            PollMissed();
         }
         catch (Exception ex) when (ex is MouseTimeoutException or OperationCanceledException or ObjectDisposedException)
         {
@@ -242,22 +259,13 @@ public sealed class DeviceService : IDisposable
         try
         {
             var reading = await client.ReadBatteryAsync();
-            if (_client != client || reading is null) return;
-            bool first = State.BatteryUpdated is null;
-            int? oldDock = State.DockBattery;
-            bool changed = first || State.MouseBattery != reading.Mouse || oldDock != reading.Dock;
-            State.MouseBattery = reading.Mouse;
-            State.DockBattery = reading.Dock;
-            State.BatteryUpdated = DateTime.Now;
-            Battery.Record(reading.Mouse, reading.Dock);
-            if (!changed) return;
-            Changed();
-            BatteryUpdated?.Invoke();
-            if (!first && (oldDock is null) != (reading.Dock is null))
-            {
-                Log.Info(reading.Dock is null ? "dock battery removed" : $"dock battery inserted ({reading.Dock}%)");
-                DockBatterySwapped?.Invoke(reading.Dock is not null);
-            }
+            if (_client != client) return;
+            PollAnswered();
+            if (reading is not null) OnBatteryReading(reading);
+        }
+        catch (MouseTimeoutException) when (_client == client)
+        {
+            PollMissed();
         }
         catch (Exception ex) when (ex is MouseTimeoutException or OperationCanceledException or ObjectDisposedException)
         {
@@ -270,6 +278,50 @@ public sealed class DeviceService : IDisposable
         {
             _batteryReading = false;
         }
+    }
+
+    void ResetBattery()
+    {
+        _hasRawBattery = _confirmBattery = false;
+        _rawMouse = _rawDock = null;
+        _pollMisses = 0;
+        _dockNoticesFrom = DateTime.UtcNow + NoticeQuiet;
+    }
+
+    void OnBatteryReading(BatteryReading reading)
+    {
+        bool mouseRepeated = _hasRawBattery && reading.Mouse == _rawMouse;
+        bool dockRepeated = _hasRawBattery && reading.Dock == _rawDock;
+        _rawMouse = reading.Mouse;
+        _rawDock = reading.Dock;
+        _hasRawBattery = true;
+
+        bool first = State.BatteryUpdated is null;
+        bool mouseNew = first || reading.Mouse != State.MouseBattery;
+        bool dockNew = first || reading.Dock != State.DockBattery;
+        if ((mouseNew && !mouseRepeated) || (dockNew && !dockRepeated)) _confirmBattery = true;
+        if (first && !(mouseRepeated && dockRepeated)) return;
+
+        bool mouseChanged = mouseNew && mouseRepeated;
+        bool dockChanged = dockNew && dockRepeated;
+        int? oldDock = State.DockBattery;
+        if (mouseChanged) State.MouseBattery = reading.Mouse;
+        if (dockChanged) State.DockBattery = reading.Dock;
+        State.BatteryUpdated = DateTime.Now;
+        Battery.Record(State.MouseLinked == false ? null : State.MouseBattery, State.DockBattery);
+        if (!mouseChanged && !dockChanged) return;
+        Changed();
+        BatteryUpdated?.Invoke();
+
+        string raw = $"(raw {reading.Raw})";
+        if (first)
+        {
+            Log.Info($"battery: mouse {State.MouseBattery?.ToString() ?? "none"}, dock {State.DockBattery?.ToString() ?? "none"} {raw}");
+            return;
+        }
+        if (!dockChanged || (oldDock is null) == (reading.Dock is null)) return;
+        Log.Info((reading.Dock is null ? "dock battery removed" : $"dock battery inserted ({reading.Dock}%)") + $" {raw}");
+        if (State.MouseLinked == true && DateTime.UtcNow >= _dockNoticesFrom) DockBatterySwapped?.Invoke(reading.Dock is not null);
     }
 
     async Task HydrateAsync(MouseClient client, bool force = false)
@@ -296,7 +348,6 @@ public sealed class DeviceService : IDisposable
             if (State.MouseResponding != true)
             {
                 Changed();
-                await ReadBatteryAsync(client);
                 return;
             }
             State.Busy = true;
@@ -327,22 +378,25 @@ public sealed class DeviceService : IDisposable
                 }
                 State.DpiPresets = table;
             });
-            await Step(client, async () =>
-            {
-                var values = M001.ParseCombined(await client.ReadAreaAsync(M001.Addr.ReportUser, M001.Addr.CombinedLength));
-                foreach (var (id, value) in values) Confirm(id, value);
-                if (values.TryGetValue(SettingId.Ripple, out int ripple) && ripple != 0) SetSetting(SettingId.Ripple, 0);
-            });
+            await Step(client, () => ReadCombinedAsync(client, firstTry));
             await Step(client, async () => State.MouseChipId = await client.ReadChipIdAsync(receiver: false));
             await Step(client, async () => State.ReceiverChipId = await client.ReadChipIdAsync(receiver: true));
             State.Hydrated = true;
             Changed();
 
-            await ReadBatteryAsync(client);
-            await Step(client, async () => State.Buttons = await client.ReadKeysAsync(defaults: false));
-            await Step(client, async () => State.DefaultButtons = await client.ReadKeysAsync(defaults: true));
-            await Step(client, ReadCurvesAsync);
-            await Step(client, async () => State.Macros = await client.ReadMacrosAsync());
+            var caps = State.Caps;
+            if (caps.ButtonMapping)
+            {
+                await Step(client, async () => State.Buttons = await client.ReadKeysAsync(defaults: false));
+                await Step(client, async () => State.DefaultButtons = await client.ReadKeysAsync(defaults: true));
+            }
+            if (caps.DynamicSensitivity) await Step(client, ReadCurvesAsync);
+            if (caps.Macros) await Step(client, async () => State.Macros = await client.ReadMacrosAsync());
+        }
+        catch (MouseTimeoutException) when (_client == client)
+        {
+            State.MouseResponding = false;
+            Log.Info("mouse stopped answering while reading settings");
         }
         finally
         {
@@ -372,6 +426,64 @@ public sealed class DeviceService : IDisposable
         }
     }
 
+    async Task ReadCombinedAsync(MouseClient client, bool connecting)
+    {
+        var values = M001.ParseCombined(await client.ReadAreaAsync(M001.Addr.ReportUser, M001.Addr.CombinedLength));
+        foreach (var (id, value) in values) Confirm(id, value);
+        if (values.TryGetValue(SettingId.Ripple, out int ripple) && ripple != 0) SetSetting(SettingId.Ripple, 0);
+        if (connecting && values.TryGetValue(SettingId.DynSpeedReporting, out int speed) && speed != 0) SetSetting(SettingId.DynSpeedReporting, 0);
+    }
+
+    async Task ResyncAsync(MouseClient client)
+    {
+        if (_hydrating || _pendingWrites.Count > 0) return;
+        _hydrating = true;
+        bool full = false;
+        try
+        {
+            await Task.Delay(500);
+            if (_client != client) return;
+            var versions = await client.ReadVersionsAsync(1);
+            if (versions is not null && versions != State.Versions)
+            {
+                Log.Info($"mouse firmware changed to {versions.Mouse}/{versions.Receiver}/{versions.ReceiverNxp}");
+                State.Hydrated = false;
+                full = true;
+                return;
+            }
+            await Step(client, async () =>
+            {
+                var d = await client.ReadAreaAsync(M001.Addr.ReportEsb, 1);
+                if (d.Length > 0 && d[0] <= M001.MaxRank) State.PollRank = d[0];
+            });
+            await Step(client, async () =>
+            {
+                var d = await client.ReadAreaAsync(M001.Addr.DpiRank, 1);
+                if (d.Length > 0 && d[0] <= M001.MaxRank) State.DpiRank = d[0];
+            });
+            await Step(client, async () =>
+            {
+                var d = await client.ReadAreaAsync(M001.Addr.Dpi8Block, 9);
+                if (M001.DecodeSetting(SettingId.Dpi, d) is int dpi) Confirm(SettingId.Dpi, dpi);
+            });
+            await Step(client, () => ReadCombinedAsync(client, connecting: false));
+            if (State.Caps.ButtonMapping) await Step(client, async () => State.Buttons = await client.ReadKeysAsync(defaults: false));
+            Log.Info("settings re-read after the mouse came back");
+        }
+        catch (Exception ex) when (ex is MouseTimeoutException or OperationCanceledException or ObjectDisposedException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Log.Error("resync failed", ex);
+        }
+        finally
+        {
+            _hydrating = false;
+            if (full && _client == client) _ = HydrateAsync(client, force: true);
+        }
+    }
+
     async Task Step(MouseClient client, Func<Task> read)
     {
         if (_client != client) return;
@@ -379,6 +491,10 @@ public sealed class DeviceService : IDisposable
         {
             await read();
             Changed();
+        }
+        catch (MouseTimeoutException) when (_client == client)
+        {
+            throw;
         }
         catch (Exception ex) when (_client == client)
         {

@@ -48,13 +48,13 @@ public sealed partial class MainWindow
         bool known = S.ReceiverConnected && S.BatteryUpdated is not null;
         bool mouseOff = S.MouseLinked == false;
         _batteryChips.Visibility = known ? Visibility.Visible : Visibility.Collapsed;
-        _mouseIcon.Percent = S.MouseBattery;
+        _mouseIcon.Percent = mouseOff ? null : S.MouseBattery;
         _dockIcon.Percent = S.DockBattery;
         _mouseIcon.Opacity = mouseOff ? 0.5 : 1;
-        _mouseChipText.Text = BatteryLook.Percent(S.MouseBattery) + (mouseOff ? " OFF" : "");
+        _mouseChipText.Text = mouseOff ? "OFF" : BatteryLook.Percent(S.MouseBattery);
         _dockChipText.Text = S.DockBattery is null ? "NONE" : BatteryLook.Percent(S.DockBattery);
         _mouseChipText.Foreground = mouseOff ? Term.Dim : BatteryLook.For(S.MouseBattery);
-        _dockChipText.Foreground = S.DockBattery is null ? Term.Yellow : BatteryLook.For(S.DockBattery);
+        _dockChipText.Foreground = S.DockBattery is null ? Term.Dim : BatteryLook.For(S.DockBattery);
     }
 
     FrameworkElement BuildBatterySection()
@@ -78,7 +78,7 @@ public sealed partial class MainWindow
         var updated = Term.Text("", Term.Dim);
         updated.VerticalAlignment = VerticalAlignment.Center;
         _refreshers.Add(() => updated.Text = S.BatteryUpdated is not null
-            ? "LIVE · CHECKED EVERY 3 SECONDS"
+            ? "LIVE · CHECKED EVERY 6 SECONDS"
             : S.ReceiverConnected ? "WAITING FOR THE FIRST READING" : "CONNECT THE RECEIVER TO READ THE BATTERIES");
         var footer = new StackPanel { Orientation = Orientation.Horizontal };
         footer.Children.Add(updated);
@@ -116,27 +116,26 @@ public sealed partial class MainWindow
         top.Children.Add(trend);
         block.Children.Add(top);
 
-        BatteryStats? Stats() => _device.Battery.Stats(mouse);
+        bool Read() => S.ReceiverConnected && S.BatteryUpdated is not null;
+        bool Off() => mouse && S.MouseLinked == false;
         int? Level() => mouse ? S.MouseBattery : S.DockBattery;
+        BatteryStats? Stats() => Read() && !Off() && Level() is not null ? _device.Battery.Stats(mouse) : null;
 
         _refreshers.Add(() =>
         {
             var stats = Stats();
-            bool read = S.ReceiverConnected && S.BatteryUpdated is not null;
-            bool absent = read && Level() is null;
-            bool stale = mouse && read && S.MouseLinked == false;
-            int? level = absent ? null : Level() ?? stats?.Percent;
-            bool live = Level() is not null && !stale;
+            bool read = Read();
+            bool off = read && Off();
+            int? level = read && !off ? Level() : null;
             bar.Percent = level;
-            bar.Opacity = live ? 1 : 0.5;
+            bar.Opacity = level is null ? 0.5 : 1;
             percent.Text = BatteryLook.Percent(level);
-            percent.Foreground = live ? BatteryLook.For(level) : Term.Dim;
-            trend.Text = absent ? "NO BATTERY"
-                : level is null ? "NO READING"
-                : stale ? "MOUSE OFF · LAST KNOWN"
-                : live ? BatteryLook.Trend(stats)
-                : "LAST KNOWN";
-            trend.Foreground = absent ? Term.Yellow : live ? BatteryLook.TrendBrush(stats) : Term.Dim;
+            percent.Foreground = level is null ? Term.Dim : BatteryLook.For(level);
+            trend.Text = !read ? "NO READING"
+                : off ? "MOUSE OFF"
+                : level is null ? mouse ? "NO READING" : "NO BATTERY"
+                : BatteryLook.Trend(stats);
+            trend.Foreground = level is null ? Term.Dim : BatteryLook.TrendBrush(stats);
         });
 
         var statsGrid = new Grid { Margin = new Thickness(Term.Cells(8), 4, 0, 0) };

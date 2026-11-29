@@ -32,13 +32,17 @@ public sealed partial class MainWindow
         ["speed-readout"] = ("Live speed readout",
             "Makes the mouse stream its current speed, drawn as a red line on the curve. Turn it off when you are done tuning."),
         ["buttons"] = ("Button mapping",
-            "Enter opens the assignment list: mouse buttons, DPI controls, keyboard keys and combos, media keys, system actions or one of the on-board macros."),
+            "Enter opens the assignment list: mouse buttons, scrolling, DPI controls, keyboard keys and combos, media keys, system actions or one of the on-board macros."),
+        ["wheel"] = ("Scroll wheel",
+            "Each notch of the wheel runs the binding in this slot. Scroll bindings move that many lines; anything else taps once per notch (keys are pressed and released, never held). Turning a direction off makes that direction do nothing. Needs mouse firmware 1.19 or newer; keyboard keys on the wheel need 1.20 or newer."),
         ["macros"] = ("Macros",
             "Up to four macros live on the mouse, 30 steps each. Record key and button sequences with their timing, then bind a macro to any button."),
         ["battery"] = ("Battery",
-            "Charge of the mouse and dock batteries, read from the receiver every few seconds. Rate, time left and the graph are worked out from the readings this PC has collected, so they sharpen over time. The mouse reports its own level; it can sit at 100% for a while before the first drop."),
+            "Shows exactly what the receiver reports, the same reading as Wallhack's web terminal, checked every few seconds; a change has to show up on two checks in a row. A dock reading of 0 means no battery. While the mouse is off it cannot report its level. Rate, time left and the graph come from readings this PC collected. If the receiver restarts it can stop reporting a docked battery until the battery is taken out and put back."),
         ["app"] = ("Desktop app",
             "Settings for this app. They are stored on this PC, not on the mouse."),
+        ["autostart"] = ("Start with Windows",
+            "Starts the app in the tray when you sign in. If this copy is on a network or removable drive, a local copy in your user folder is started instead, because those drives are often not connected yet at sign-in. It is kept in sync each time you open this copy."),
         ["preset-label"] = ("Receiver dials",
             "The values printed on the receiver's dials, used for notifications and the tray. Rename a position only if your receiver is printed differently."),
     };
@@ -95,8 +99,11 @@ public sealed partial class MainWindow
 
     static TextBlock Heading(string text) => Term.Text(text.ToUpperInvariant(), Term.Dim);
 
+    static TextBlock NeedsFirmware(string what) => Term.Text($"{what} NEEDS NEWER MOUSE FIRMWARE — SEE UPDATES", Term.Dim);
+
     FrameworkElement BuildPerformance()
     {
+        _structureKey = () => S.Caps.ToString();
         var panel = new StackPanel();
         var dpi = Row("Custom DPI", () => S.Get(SettingId.Dpi) is int v ? $"{v} dpi" : "----",
             step: d => SetDpi((S.Get(SettingId.Dpi) ?? 1600) + d * M001.DpiStep),
@@ -111,9 +118,11 @@ public sealed partial class MainWindow
 
         panel.Children.Add(Term.Blank());
         panel.Children.Add(Row("Motion sync", () => OnOff(SettingId.MotionSync), Toggle(SettingId.MotionSync), help: "motion-sync"));
-        panel.Children.Add(Row("Sensor scanning mode",
-            () => S.Flag(SettingId.GameMode) switch { true => "ACCEL", false => "HIGH", null => "--" },
-            _ => ToggleScanningMode(), help: "sensor-scanning-mode"));
+        if (S.Caps.SensorScanning)
+            panel.Children.Add(Row("Sensor scanning mode",
+                () => S.Flag(SettingId.GameMode) switch { true => "ACCEL", false => "HIGH", null => "--" },
+                _ => ToggleScanningMode(), help: "sensor-scanning-mode"));
+        else panel.Children.Add(NeedsFirmware("SENSOR SCANNING MODE"));
 
         panel.Children.Add(Term.Blank());
         var receiver = Term.Text("", Term.Dim);
@@ -148,14 +157,17 @@ public sealed partial class MainWindow
 
     FrameworkElement BuildPower()
     {
+        _structureKey = () => S.Caps.ToString();
         var panel = new StackPanel();
         panel.Children.Add(BuildBatterySection());
         panel.Children.Add(Term.Blank());
         panel.Children.Add(Heading("Sleep"));
         panel.Children.Add(Row("Auto sleep", () => OnOff(SettingId.SleepEnabled), Toggle(SettingId.SleepEnabled), help: "auto-sleep"));
-        panel.Children.Add(Row("Sleep after", () => S.Get(SettingId.SleepMinutes) is int m ? $"{m} min" : "--",
-            Range(SettingId.SleepMinutes, M001.SleepMinMinutes, M001.SleepMaxMinutes, 5),
-            enabled: () => S.Flag(SettingId.SleepEnabled) == true, help: "sleep-after"));
+        if (S.Caps.CustomSleepTimer)
+            panel.Children.Add(Row("Sleep after", () => S.Get(SettingId.SleepMinutes) is int m ? $"{m} min" : "--",
+                Range(SettingId.SleepMinutes, M001.SleepMinMinutes, M001.SleepMaxMinutes, 5),
+                enabled: () => S.Flag(SettingId.SleepEnabled) == true, help: "sleep-after"));
+        else panel.Children.Add(NeedsFirmware("SLEEP TIMER"));
         return panel;
     }
 
@@ -164,7 +176,7 @@ public sealed partial class MainWindow
 
     FrameworkElement BuildCalibration()
     {
-        _structureKey = () => $"{S.CanConfigure}|{AccelerationIndex}";
+        _structureKey = () => $"{S.CanConfigure}|{AccelerationIndex}|{S.Caps}";
         var panel = new StackPanel();
         panel.Children.Add(Row("Lift-off distance",
             () => S.Get(SettingId.Lod) is int i ? $"{M001.LodMillimetres[i]:0.#} mm" : "--",
@@ -174,9 +186,17 @@ public sealed partial class MainWindow
                 int next = Math.Clamp(current + Math.Sign(d), 0, M001.LodMillimetres.Length - 1);
                 if (next != current) _device.SetSetting(SettingId.Lod, next);
             }, help: "lod"));
-        panel.Children.Add(Row("Sensor rotation", () => S.Get(SettingId.SensorAngle) is int a ? $"{a}°" : "--",
-            Range(SettingId.SensorAngle, M001.AngleMin, M001.AngleMax, 0), help: "sensor-rotation"));
+        if (S.Caps.SensorRotation)
+            panel.Children.Add(Row("Sensor rotation", () => S.Get(SettingId.SensorAngle) is int a ? $"{a}°" : "--",
+                Range(SettingId.SensorAngle, M001.AngleMin, M001.AngleMax, 0), help: "sensor-rotation"));
+        else panel.Children.Add(NeedsFirmware("SENSOR ROTATION"));
         panel.Children.Add(Term.Blank());
+        if (!S.Caps.DynamicSensitivity)
+        {
+            _curveDraft = null;
+            panel.Children.Add(NeedsFirmware("DPI ACCELERATION"));
+            return panel;
+        }
 
         panel.Children.Add(Row("DPI Acceleration",
             () => AccelerationIndex == 0 ? "OFF" : Curves.ModeNames[AccelerationIndex - 1],
